@@ -15,7 +15,7 @@ The output is a directory you can serve with any static file server or open dire
 ## Requirements
 
 - POSIX shell (`sh`)
-- `curl`
+- A maintained `curl` (7.73.0+ API) using active OpenSSL 3.5+ with `X25519MLKEM768` enabled
 - `grep` with `-P` (Perl regex) support
 - Python 3 (for the stitch step)
 
@@ -97,7 +97,9 @@ The stitch script processes each profile page in order: rewrite tabs, inline pag
 
 ## Limitations
 
-- Cloudflare or rate limiting may block some question page downloads. The script warns when a page is suspiciously small (<5KB). Re-running skips pages already downloaded.
+- All script downloads require verified HTTPS, TLS 1.3 and only the hybrid `X25519MLKEM768` group, including redirects. Unsupported runtimes, unavailable groups and incompatible peers stop the archive without a classical retry. The startup check validates the active curl backend/version and option parser; the actual handshake checks group/provider availability. A newer runtime alone does not prove peer support. See [curl group policy](https://curl.se/docs/manpage.html#--curves) and [OpenSSL 3.5 support](https://openssl-library.org/news/openssl-3.5-notes/).
+- Implicit `.curlrc` settings are ignored so they cannot weaken download policy. curl's CA environment and proxy environment remain supported, with certificate and hostname verification enabled. HTTPS proxy TLS is a separate leg: curl's CLI has no equivalent proxy group or TLS 1.3 minimum control, so this policy does not certify that leg. Provider certificates, browser CDN requests and the documented Git installation transport also remain outside the script's hybrid key exchange guarantee. Hybrid key exchange does not make certificate authentication post-quantum.
+- Cloudflare or rate limiting may block some question page downloads. The script warns when a page is suspiciously small (<5KB). Re-running skips pages already downloaded. Failed new question transfers are removed before exiting; pre-existing cached pages are not revalidated.
 - The "Hot Network Questions" sidebar links to unrelated questions that aren't downloaded.
 - CSS and images still load from SE CDN servers, so styling requires an internet connection.
 - Only pagination works client-side. Voting, commenting, and other interactive features are dead by design.

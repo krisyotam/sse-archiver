@@ -17,6 +17,27 @@ se_slug=$(echo "$url" | grep -oP '/users/\d+/\K[^/?]+')
 [ -z "$se_uid" ] && { echo "error: cannot parse user id from $url"; exit 1; }
 [ -z "$se_slug" ] && { echo "error: cannot parse username from $url"; exit 1; }
 
+# Check the active curl backend and option parser without making a request.
+# Provider/group availability is checked by OpenSSL on each real handshake.
+curl_info=$(curl -q --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
+    --proto =https --proto-redir =https --version) || {
+    echo "error: curl must support TLS 1.3 and --curves X25519MLKEM768" >&2
+    exit 1
+}
+python3 - "$curl_info" <<'CURL_CHECK'
+import re
+import sys
+
+line = sys.argv[1].splitlines()[0] if sys.argv[1] else ""
+curl = re.search(r"\blibcurl/(\d+)\.(\d+)\.(\d+)", line)
+# In multi-backend builds inactive backends are parenthesized.
+openssl = re.search(r"(?:^|\s)OpenSSL/(\d+)\.(\d+)\.(\d+)(?:\s|$)", line)
+if (not curl or tuple(map(int, curl.groups())) < (7, 73, 0) or
+        not openssl or tuple(map(int, openssl.groups())) < (3, 5, 0)):
+    sys.exit("error: use a maintained curl with active OpenSSL 3.5+ and "
+             "X25519MLKEM768 support; no classical fallback is allowed")
+CURL_CHECK
+
 dir="$HOME/dev/$se_slug"
 echo "=== Archiving $se_slug (SE ID: $se_uid) ==="
 echo "    Target: $dir"
@@ -25,7 +46,16 @@ mkdir -p "$dir/questions"
 cd "$dir"
 
 # --- helper ---
-fetch() { curl -sL -A "$UA" "$1"; }
+fetch() {
+    if curl -q -sS -L --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
+        --proto =https --proto-redir =https -A "$UA" "$1"; then
+        return 0
+    else
+        status=$?
+        echo "error: HTTPS download failed; TLS 1.3 and X25519MLKEM768 are required (no weaker retry)" >&2
+        return "$status"
+    fi
+}
 
 # --- phase 1: download profile pages ---
 echo ""
@@ -44,10 +74,10 @@ echo "[2/6] Checking question pagination..."
 q_pages=1
 p=2
 while true; do
-    count=$(fetch "https://stackexchange.com/users/top-questions/$se_uid/?page=$p" \
-        | grep -c 'top-question-container' || true)
+    page=$(fetch "https://stackexchange.com/users/top-questions/$se_uid/?page=$p")
+    count=$(printf '%s\n' "$page" | grep -c 'top-question-container' || true)
     [ "$count" -eq 0 ] && break
-    fetch "https://stackexchange.com/users/top-questions/$se_uid/?page=$p" > "tmp_qpage${p}.html"
+    printf '%s\n' "$page" > "tmp_qpage${p}.html"
     echo "      Page $p: $count questions"
     q_pages=$p
     p=$((p + 1))
@@ -60,10 +90,10 @@ echo "[3/6] Checking activity pagination..."
 a_pages=1
 p=2
 while true; do
-    count=$(fetch "https://stackexchange.com/users/activity/$se_uid?page=$p&filter=all" \
-        | grep -c 'event-row' || true)
+    page=$(fetch "https://stackexchange.com/users/activity/$se_uid?page=$p&filter=all")
+    count=$(printf '%s\n' "$page" | grep -c 'event-row' || true)
     [ "$count" -eq 0 ] && break
-    fetch "https://stackexchange.com/users/activity/$se_uid?page=$p&filter=all" > "tmp_activity${p}.html"
+    printf '%s\n' "$page" > "tmp_activity${p}.html"
     echo "      Page $p: $count rows"
     a_pages=$p
     p=$((p + 1))
@@ -76,10 +106,10 @@ echo "[4/6] Checking answer pagination..."
 ans_pages=1
 p=2
 while true; do
-    count=$(fetch "https://stackexchange.com/users/top-answers/$se_uid/?page=$p" \
-        | grep -c 'top-answer-container' || true)
+    page=$(fetch "https://stackexchange.com/users/top-answers/$se_uid/?page=$p")
+    count=$(printf '%s\n' "$page" | grep -c 'top-answer-container' || true)
     [ "$count" -eq 0 ] && break
-    fetch "https://stackexchange.com/users/top-answers/$se_uid/?page=$p" > "tmp_anspage${p}.html"
+    printf '%s\n' "$page" > "tmp_anspage${p}.html"
     echo "      Page $p: $count answers"
     ans_pages=$p
     p=$((p + 1))
@@ -125,7 +155,13 @@ for qurl in $all_urls; do
         continue
     fi
 
-    fetch "$qurl" > "$fname"
+    if fetch "$qurl" > "$fname"; then
+        :
+    else
+        status=$?
+        rm -f "$fname"
+        exit "$status"
+    fi
     size=$(wc -c < "$fname")
     if [ "$size" -lt 5000 ]; then
         echo "      WARN: $fname is only ${size}B (may be blocked)"
